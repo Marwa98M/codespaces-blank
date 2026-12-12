@@ -53,7 +53,7 @@ class MaskGuidedDRClassifier(nn.Module):
         backbone_name='efficientnet_b0',
         stage1_checkpoint_path=None,
         calibrated_thresholds=[0.60, 0.70, 0.70, 0.25],
-        num_classes=5, # 6 Classes (0-5) for DDR Internal Evaluation
+        num_classes=6, # 6 Classes (0-5) for DDR Internal Evaluation
         freeze_stage1=True,
         dropout_rate=0.3,
         pretrained=True,
