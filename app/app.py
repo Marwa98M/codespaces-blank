@@ -1,4 +1,5 @@
 import os
+import cv2
 from pathlib import Path
 import kagglehub
 import numpy as np
@@ -119,7 +120,7 @@ def load_stage02_model(
     stage1_weights_path: str | None = None,
     device: str = "cpu",
 ):
-  model = MaskGuidedDRClassifier(
+  dr_classifier = MaskGuidedDRClassifier(
       backbone_name="efficientnet_b0",  # match the backbone used when saving Stage 02
       stage1_checkpoint_path=stage1_weights_path,
       num_classes=6,
@@ -129,11 +130,11 @@ def load_stage02_model(
   state_dict = torch.load(weights_path, map_location=device)
   if isinstance(state_dict, dict) and "state_dict" in state_dict:
     state_dict = state_dict["state_dict"]
-  model.load_state_dict(state_dict)
-  model.eval()
-  return model
+  dr_classifier.load_state_dict(state_dict)
+  dr_classifier.eval()
+  return dr_classifier
 
-def run_stage02_prediction(model, images: list[Image.Image | None]):
+def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
   batch = to_batch_tensor(images)
   if batch is None:
     return
@@ -142,7 +143,7 @@ def run_stage02_prediction(model, images: list[Image.Image | None]):
   # e.g., batch = torch.nn.functional.interpolate(batch, size=(224, 224), mode="bilinear", align_corners=False)
 
   with torch.no_grad():
-    logits = model(batch)
+    logits = dr_classifier(batch)
     probs = torch.softmax(logits, dim=-1)
     pred_classes = torch.argmax(probs, dim=-1)
     
@@ -156,6 +157,88 @@ def run_stage02_prediction(model, images: list[Image.Image | None]):
     final_label = DR_LABELS.get(final_cls_idx, f"unknown ({final_cls_idx})")
     st.success(f"**Final Result (Max Across Uploaded Images):** `{final_cls_idx}` — **{final_label}**")
 
+import numpy as np
+import streamlit as st
+from PIL import Image
+
+
+def _normalize_retina_items(retina_output):
+    if retina_output is None:
+        return []
+    if isinstance(retina_output, Image.Image):
+        return [("Retina", retina_output)]
+    if isinstance(retina_output, dict):
+        return [(k, v) for k, v in retina_output.items() if v is not None]
+    if isinstance(retina_output, (tuple, list)):
+        labels = ["Right Eye (R)", "Left Eye (L)"]
+        return [
+            (labels[i] if i < len(labels) else f"Image {i + 1}", img)
+            for i, img in enumerate(retina_output)
+            if img is not None
+        ]
+    return [("Retina", retina_output)]
+
+
+def render_gradcam_explanation(dr_classifier, retina_output, preprocess_fn, device, class_names=None):
+    items = _normalize_retina_items(retina_output)
+    if not items:
+        st.info("Select or load retinal image(s) first to enable Grad-CAM explanation.")
+        return
+
+    if "show_gradcam" not in st.session_state:
+        st.session_state.show_gradcam = False
+
+    if st.button("Explain", key="btn_explain_gradcam"):
+        st.session_state.show_gradcam = True
+
+    if not st.session_state.show_gradcam:
+        return
+
+    cols = st.columns(len(items))
+    for col, (label, img) in zip(cols, items):
+        pil_img = (
+            img.convert("RGB")
+            if isinstance(img, Image.Image)
+            else Image.fromarray(np.asarray(img)).convert("RGB")
+        )
+        rgb_uint8 = np.array(pil_img)
+
+        # Always pass a list of images to `to_batch_tensor`
+        tensor = preprocess_fn([pil_img])
+        if tensor is None:
+            continue
+        if tensor.ndim == 3:
+            tensor = tensor.unsqueeze(0)
+        input_tensor = tensor.to(device)
+
+        overlay_rgb, pred_class = dr_classifier.gradcam_overlay(
+            x=input_tensor,
+            display_rgb_uint8=rgb_uint8,
+            target_class=None,
+        )
+
+        class_label = (
+            class_names[pred_class]
+            if class_names and 0 <= pred_class < len(class_names)
+            else f"Class {pred_class}"
+        )
+
+        with col:
+            st.subheader(label)
+            st.caption(f"Predicted: {class_label}")
+            st.image(
+                overlay_rgb,
+                caption=f"{label} — Grad-CAM ({class_label})",
+                use_container_width=True,
+            )
+    with st.expander("How to read this Grad-CAM explanation", expanded=True):
+        st.markdown(
+            "- **Red / yellow (warm):** Regions that contributed most to the predicted class.\n"
+            "- **Blue / purple (cool):** Regions with minimal influence on the prediction.\n"
+            "- *Note:* Visual model attention for review support, not a clinical diagnosis on its own."
+        )
+
+  
 
 st.title("Load Photo from Desktop")
 
@@ -188,3 +271,12 @@ try:
 except Exception as e:
   st.error(f"Error loading stage 02 model: {e}")
 
+try:
+    render_gradcam_explanation(
+        dr_classifier=stage02_model,
+        retina_output=images,
+        preprocess_fn=to_batch_tensor,  
+        device=device,
+    )
+except Exception as e:
+    st.error(f"Could not generate Grad-CAM explanation: {e}")

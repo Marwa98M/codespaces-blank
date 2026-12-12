@@ -5,6 +5,11 @@ import timm
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import kagglehub
+import cv2
+import numpy as np
+
+
 
 class UNetEfficientNetLesionSegmenter(nn.Module):
     """U-Net Architecture with Pre-trained EfficientNet-B0 Encoder & 2D Spatial Dropout."""
@@ -61,6 +66,10 @@ class MaskGuidedDRClassifier(nn.Module):
 
         # 1. Load Frozen Stage 01 Teacher
         self.stage1_segmenter = UNetEfficientNetLesionSegmenter(in_channels=3, classes=4)
+        # Three lines added
+        model_dir = kagglehub.model_download("marwam98/best-unet-model/other/default")
+        pth_files = glob.glob(os.path.join(model_dir, "**", "*.pth"), recursive=True)
+        stage1_checkpoint_path = pth_files[0] if pth_files else None
 
         resolved_ckpt = None
         stage1_candidates = [
@@ -146,3 +155,77 @@ class MaskGuidedDRClassifier(nn.Module):
         # 5. Output 6-class DR severity logits
         logits = self.classifier(fused_features)
         return logits
+
+    def _get_backbone_target_layer(self):
+        """Return the last Conv2d layer inside self.backbone for CNN backbones."""
+        if "vit" in self.backbone_name.lower():
+            raise ValueError(
+                f"Standard spatial Conv2d Grad-CAM is not supported for '{self.backbone_name}'."
+            )
+
+        last_conv = None
+        for module in self.backbone.modules():
+            if isinstance(module, torch.nn.Conv2d):
+                last_conv = module
+        return last_conv
+
+    def gradcam_overlay(self, x, display_rgb_uint8, target_class=None):
+        """
+        Compute Grad-CAM from self.backbone for input tensor x (1, 3, H, W).
+        Returns (overlay_rgb_uint8, target_class_int).
+        """
+        target_layer = self._get_backbone_target_layer()
+        if target_layer is None:
+            raise ValueError(f"No Conv2d layer found in backbone '{self.backbone_name}'.")
+
+        activations = []
+        gradients = []
+
+        def forward_hook(_, __, output):
+            activations.append(output)
+
+        def backward_hook(_, __, grad_output):
+            gradients.append(grad_output[0])
+
+        fwd_handle = target_layer.register_forward_hook(forward_hook)
+        bwd_handle = target_layer.register_full_backward_hook(backward_hook)
+
+        prev_training = self.training
+        self.eval()
+
+        try:
+            self.zero_grad(set_to_none=True)
+            with torch.enable_grad():
+                logits = self(x)
+                if target_class is None:
+                    target_class = int(logits.argmax(dim=1).item())
+                score = logits[:, target_class].sum()
+                score.backward()
+
+            act = activations[0].detach()
+            grad = gradients[0].detach()
+
+            weights = grad.mean(dim=(2, 3), keepdim=True)
+            cam = torch.relu((weights * act).sum(dim=1, keepdim=True))
+            cam_np = cam.squeeze().cpu().numpy()
+
+            if cam_np.max() > cam_np.min():
+                cam_np = (cam_np - cam_np.min()) / (cam_np.max() - cam_np.min() + 1e-8)
+            else:
+                cam_np = np.zeros_like(cam_np, dtype=np.float32)
+
+            h_img, w_img = display_rgb_uint8.shape[:2]
+            cam_resized = cv2.resize(cam_np, (w_img, h_img))
+            heatmap_bgr = cv2.applyColorMap(np.uint8(255 * cam_resized), cv2.COLORMAP_JET)
+            heatmap_rgb = cv2.cvtColor(heatmap_bgr, cv2.COLOR_BGR2RGB)
+
+            overlay = (
+                0.6 * display_rgb_uint8.astype(np.float32)
+                + 0.4 * heatmap_rgb.astype(np.float32)
+            )
+            return np.clip(overlay, 0, 255).astype(np.uint8), target_class
+        finally:
+            fwd_handle.remove()
+            bwd_handle.remove()
+            self.train(prev_training)
+    
