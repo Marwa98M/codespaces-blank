@@ -1,3 +1,4 @@
 streamlit
 kagglehub
 torch
+segmentation_models_pytorch
