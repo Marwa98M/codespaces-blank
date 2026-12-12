@@ -28,6 +28,14 @@ DR_LABELS = {
     4: "pdr",
 }
 
+
+def iter_valid_images(images: list[Image.Image | None]):
+  """Yields (1-based slot index, PIL.Image) for non-None images in order."""
+  for slot_idx, img in enumerate(images, start=1):
+    if img is not None:
+      yield slot_idx, img
+
+
 def load_raw_retina_uploads():
   """Loads raw uploaded images and clears stale preprocessed images if uploads change."""
   st.subheader("Load Two Photos")
@@ -77,7 +85,7 @@ def load_raw_retina_uploads():
 
 
 def run_preprocess_and_display(raw_images: list[Image.Image | None]):
-  """Preprocesses both uploaded images using preprocess_two_images and displays them."""
+  """Preprocesses both uploaded images using preprocess_two_images and stores them."""
   raw_1, raw_2 = raw_images[0], raw_images[1]
   if raw_1 is None and raw_2 is None:
     st.warning("Upload at least one image before clicking Preprocess.")
@@ -126,7 +134,7 @@ def display_preprocessed_images(prep_images: list[Image.Image | None]):
 
 
 def to_batch_tensor(images: list[Image.Image | None]) -> torch.Tensor | None:
-  valid_imgs = [img for img in images if img is not None]
+  valid_imgs = [img for _, img in iter_valid_images(images)]
   if not valid_imgs:
     return None
   arrays = [np.asarray(img, dtype=np.float32) / 255.0 for img in valid_imgs]
@@ -154,10 +162,11 @@ def load_pytorch_model(weights_path: str):
 
 def model_prediction(model, images: list[Image.Image | None]):
   """Runs Stage 01 segmentation and displays detected lesion names per image."""
-  batch = to_batch_tensor(images)
-  if batch is None:
+  valid_pairs = list(iter_valid_images(images))
+  if not valid_pairs:
     return
 
+  batch = to_batch_tensor(images)
   thresh_tensor = torch.tensor(
       [0.60, 0.70, 0.70, 0.25], dtype=torch.float32
   ).view(1, -1, 1, 1)
@@ -168,49 +177,143 @@ def model_prediction(model, images: list[Image.Image | None]):
     preds = (probs > thresh_tensor).bool()  # shape: (N, 4, H, W)
 
   st.subheader("Stage 01 Detected Lesions")
-  for idx in range(preds.shape[0]):
+  for batch_idx, (slot_idx, _) in enumerate(valid_pairs):
     detected = [
         LESION_LABELS[ch]
         for ch in range(preds.shape[1])
-        if preds[idx, ch].any().item()
+        if preds[batch_idx, ch].any().item()
     ]
     if detected:
-      st.write(f"**Image {idx + 1}:** " + ", ".join(detected))
+      st.write(f"**Image {slot_idx}:** " + ", ".join(detected))
     else:
-      st.write(f"**Image {idx + 1}:** No lesions detected above threshold")
+      st.write(f"**Image {slot_idx}:** No lesions detected above threshold")
+
+
+@st.cache_resource(show_spinner="Loading Stage 02 DDR classifier...")
+def load_stage02_model(
+    weights_path: str,
+    stage1_weights_path: str | None = None,
+    device: str = "cpu",
+):
+  dr_classifier = MaskGuidedDRClassifier(
+      backbone_name="efficientnet_b0",
+      stage1_checkpoint_path=stage1_weights_path,
+      num_classes=6,
+      pretrained=False,
+      device=device,
+  ).to(device)
+  state_dict = torch.load(weights_path, map_location=device)
+  if isinstance(state_dict, dict) and "state_dict" in state_dict:
+    state_dict = state_dict["state_dict"]
+  dr_classifier.load_state_dict(state_dict)
+  dr_classifier.eval()
+  return dr_classifier
+
 
 def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
   """Runs Stage 02 classification restricted to classes 0-4 (excluding ungradable)."""
-  batch = to_batch_tensor(images)
-  if batch is None:
+  valid_pairs = list(iter_valid_images(images))
+  if not valid_pairs:
     return
 
+  batch = to_batch_tensor(images)
   with torch.no_grad():
     logits = dr_classifier(batch)
-    # Restrict to classes 0..4 (no-dr, mild, moderate, severe, pdr)
     logits_0_4 = logits[:, :5]
     probs_0_4 = torch.softmax(logits_0_4, dim=-1)
     pred_classes = torch.argmax(probs_0_4, dim=-1)
 
-    pred_list = pred_classes.tolist()
-    st.subheader("Stage 02 Classification Results (Classes 0–4)")
-    for idx, (cls_idx, p_vec) in enumerate(zip(pred_list, probs_0_4), start=1):
-      label = DR_LABELS.get(cls_idx, f"unknown ({cls_idx})")
-      st.write(f"**Image {idx}:** `{cls_idx}` — **{label}**")
-      st.caption(
-          "Probabilities (0–4): "
-          + ", ".join(
-              f"{DR_LABELS[i]}: {p_vec[i].item():.2f}"
-              for i in range(len(DR_LABELS))
-          )
+  pred_list = pred_classes.tolist()
+  st.subheader("Stage 02 Classification Results (Classes 0–4)")
+  for batch_idx, (slot_idx, _) in enumerate(valid_pairs):
+    cls_idx = pred_list[batch_idx]
+    p_vec = probs_0_4[batch_idx]
+    label = DR_LABELS.get(cls_idx, f"unknown ({cls_idx})")
+    st.write(f"**Image {slot_idx}:** `{cls_idx}` — **{label}**")
+    st.caption(
+        "Probabilities (0–4): "
+        + ", ".join(
+            f"{DR_LABELS[i]}: {p_vec[i].item():.2f}"
+            for i in range(len(DR_LABELS))
+        )
+    )
+
+  final_cls_idx = max(pred_list)
+  final_label = DR_LABELS.get(final_cls_idx, f"unknown ({final_cls_idx})")
+  st.success(
+      f"**Final Result (Max Across Uploaded Images):** `{final_cls_idx}` —"
+      f" **{final_label}**"
+  )
+
+
+def render_gradcam_explanation(
+    dr_classifier,
+    retina_output,
+    preprocess_fn,
+    device,
+    class_names=None,
+):
+  """Renders Grad-CAM overlays for the preprocessed retinal images."""
+  items = [
+      (f"Image {slot_idx}", img)
+      for slot_idx, img in iter_valid_images(retina_output)
+  ]
+  if not items:
+    st.info("Preprocess retinal image(s) first to enable Grad-CAM explanation.")
+    return
+
+  if "show_gradcam" not in st.session_state:
+    st.session_state.show_gradcam = False
+
+  if st.button("Explain", key="btn_explain_gradcam"):
+    st.session_state.show_gradcam = True
+
+  if not st.session_state.show_gradcam:
+    return
+
+  cols = st.columns(len(items))
+  for col, (label, img) in zip(cols, items):
+    pil_img = img.convert("RGB")
+    rgb_uint8 = np.array(pil_img)
+
+    tensor = preprocess_fn([pil_img])
+    if tensor is None:
+      continue
+    if tensor.ndim == 3:
+      tensor = tensor.unsqueeze(0)
+    input_tensor = tensor.to(device)
+
+    overlay_rgb, pred_class = dr_classifier.gradcam_overlay(
+        x=input_tensor,
+        display_rgb_uint8=rgb_uint8,
+        target_class=None,
+    )
+
+    class_label = (
+        class_names[pred_class]
+        if class_names and pred_class in class_names
+        else DR_LABELS.get(pred_class, f"Class {pred_class}")
+    )
+
+    with col:
+      st.subheader(label)
+      st.caption(f"Predicted: {class_label}")
+      st.image(
+          overlay_rgb,
+          caption=f"{label} — Grad-CAM ({class_label})",
+          use_container_width=True,
       )
 
-    final_cls_idx = max(pred_list)
-    final_label = DR_LABELS.get(final_cls_idx, f"unknown ({final_cls_idx})")
-    st.success(
-        f"**Final Result (Max Across Uploaded Images):** `{final_cls_idx}` —"
-        f" **{final_label}**"
+  with st.expander("How to read this Grad-CAM explanation", expanded=True):
+    st.markdown(
+        "- **Red / yellow (warm):** Regions that contributed most to the"
+        " predicted class.\n"
+        "- **Blue / purple (cool):** Regions with minimal influence on the"
+        " prediction.\n"
+        "- *Note:* Visual model attention for review support, not a clinical"
+        " diagnosis on its own."
     )
+
 
 # --- Main App Flow ---
 st.title("Load Photo from Desktop")
@@ -223,6 +326,9 @@ if st.button("Preprocess", type="primary", key="btn_preprocess"):
 
 prep_images = st.session_state["preprocessed_images"]
 display_preprocessed_images(prep_images)
+
+stage01_model = None
+stage02_model = None
 
 if any(img is not None for img in prep_images):
   try:
@@ -242,10 +348,22 @@ if any(img is not None for img in prep_images):
     if stage02_weight is None or not os.path.exists(stage02_weight):
       st.error(f"No .pth weight file found inside `{stage02_dir}`.")
     else:
-      stage02_model = load_stage02_model(str(stage02_weight))
+      stage02_model = load_stage02_model(str(stage02_weight), device=device)
       run_stage02_prediction(stage02_model, prep_images)
   except Exception as e:
     st.error(f"Error loading stage 02 model: {e}")
+
+  if stage02_model is not None:
+    try:
+      render_gradcam_explanation(
+          dr_classifier=stage02_model,
+          retina_output=prep_images,
+          preprocess_fn=to_batch_tensor,
+          device=device,
+          class_names=DR_LABELS,
+      )
+    except Exception as e:
+      st.error(f"Could not generate Grad-CAM explanation: {e}")
 else:
   st.info(
       "Upload image(s) and click **Preprocess** to view preprocessed images"
