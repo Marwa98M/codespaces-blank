@@ -2,4 +2,4 @@ streamlit
 kagglehub
 torch
 segmentation_models_pytorch
-cv2
+opencv-python-headless
