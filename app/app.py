@@ -307,7 +307,7 @@ def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
     return {}
 
   batch = to_batch_tensor(images)
-  t_start = time.perf_counter()
+  # t_start = time.perf_counter()
   with torch.no_grad():
     logits = dr_classifier(batch)
     logits_0_4 = logits[:, :5]
@@ -473,6 +473,7 @@ st.session_state.setdefault("stage02_preds", {})
 raw_images = load_raw_retina_uploads()
 
 if st.button("Preprocess and Classify", type="primary", key="btn_preprocess_classify"):
+  t_start = time.perf_counter()
   run_preprocess_and_display(raw_images)
 
 prep_images = st.session_state["preprocessed_images"]
