@@ -12,7 +12,7 @@ from preprocess import preprocess_two_images
 STAGE01_MODEL_HANDLE = "marwam98/best-unet-model/other/default"
 STAGE02_MODEL_HANDLE = "marwam98/best-stage02-ddr-classifier/other/default"
 PREPROCESS_SIZE = (512, 512)
-DISPLAY_SIZE = (260, 260)  # Specific (width, height) for displayed web app images
+DISPLAY_SIZE = (260, 200)  # Fixed width x height (260x200)
 device = "cpu"
 
 LESION_LABELS = {
@@ -31,56 +31,58 @@ DR_LABELS = {
 }
 
 
-def apply_clinical_theme():
+def apply_dark_theme():
   st.set_page_config(
-      page_title="RetinaGuard DR — Two-Stage Diabetic Retinopathy Screening",
+      page_title="Diabetic Retinopathy Screening",
       page_icon="🩺",
       layout="wide",
-      initial_sidebar_state="expanded",
+      initial_sidebar_state="collapsed",
   )
   st.markdown(
       """
       <style>
+      [data-testid="stSidebar"], [data-testid="collapsedControl"] {
+          display: none !important;
+      }
       .stApp {
-          background: radial-gradient(circle at top left, #f4f9fc 0%, #eef4f8 55%, #e8f0f6 100%);
+          background-color: #0e1117;
+          color: #f1f5f9;
       }
-      .hero-card {
-          background: linear-gradient(125deg, #0b3954 0%, #087e8b 100%);
-          color: #ffffff;
-          padding: 1.35rem 1.75rem;
-          border-radius: 16px;
-          box-shadow: 0 10px 25px rgba(11, 57, 84, 0.14);
-          margin-bottom: 1.2rem;
+      .app-header {
+          padding: 0.25rem 0 1rem 0;
+          border-bottom: 1px solid #262b36;
+          margin-bottom: 1.25rem;
       }
-      .hero-card h1 {
-          color: #ffffff !important;
-          font-size: 1.8rem !important;
-          margin: 0 0 0.3rem 0 !important;
+      .app-header h1 {
+          color: #f8fafc !important;
+          font-size: 1.75rem !important;
+          font-weight: 700 !important;
+          margin: 0 0 0.25rem 0 !important;
       }
-      .hero-card p {
-          color: #dff3f6 !important;
+      .app-header p {
+          color: #94a3b8 !important;
+          font-size: 0.95rem !important;
           margin: 0 !important;
-          font-size: 0.96rem;
       }
-      .result-banner {
-          background: #ffffff;
-          border-left: 6px solid #087e8b;
-          border-radius: 12px;
-          padding: 1rem 1.25rem;
-          box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
-          margin: 0.75rem 0;
+      .final-result-card {
+          background-color: #161b22;
+          border: 1px solid #2b3444;
+          border-left: 4px solid #38bdf8;
+          border-radius: 10px;
+          padding: 0.95rem 1.2rem;
+          margin: 0.85rem 0;
+          color: #f1f5f9;
       }
       div.stButton > button[kind="primary"] {
-          background: linear-gradient(90deg, #0b3954 0%, #087e8b 100%);
+          background-color: #0284c7;
           color: #ffffff;
           border: none;
-          border-radius: 10px;
-          padding: 0.6rem 1.25rem;
+          border-radius: 8px;
+          padding: 0.55rem 1.2rem;
           font-weight: 600;
-          box-shadow: 0 4px 12px rgba(8, 126, 139, 0.25);
       }
       div.stButton > button[kind="primary"]:hover {
-          filter: brightness(1.06);
+          background-color: #0369a1;
       }
       </style>
       """,
@@ -91,7 +93,7 @@ def apply_clinical_theme():
 def resize_for_display(
     img: Image.Image | np.ndarray, size: tuple[int, int] = DISPLAY_SIZE
 ) -> Image.Image:
-  """Resizes an image to an exact (width, height) for clean web app display."""
+  """Resizes an image to 260x200 (width x height) for display."""
   if isinstance(img, np.ndarray):
     pil_img = Image.fromarray(img).convert("RGB")
   else:
@@ -108,22 +110,20 @@ def iter_valid_images(images: list[Image.Image | None]):
 
 def load_raw_retina_uploads():
   """Loads left and right raw retinal images and clears stale state if uploads change."""
-  st.markdown("### 1. Retinal Fundus Upload (Left & Right Eye)")
+  st.subheader("1. Upload Retinal Images")
   col1, col2 = st.columns(2, gap="large")
   with col1:
-    with st.container(border=True):
-      file_1 = st.file_uploader(
-          "Choose your left retinal image",
-          type=["png", "jpg", "jpeg", "webp"],
-          key="photo_left",
-      )
+    file_1 = st.file_uploader(
+        "Choose your left retinal image",
+        type=["png", "jpg", "jpeg", "webp"],
+        key="photo_left",
+    )
   with col2:
-    with st.container(border=True):
-      file_2 = st.file_uploader(
-          "Choose your right retinal image",
-          type=["png", "jpg", "jpeg", "webp"],
-          key="photo_right",
-      )
+    file_2 = st.file_uploader(
+        "Choose your right retinal image",
+        type=["png", "jpg", "jpeg", "webp"],
+        key="photo_right",
+    )
 
   upload_signature = (
       (file_1.name, file_1.size) if file_1 is not None else None,
@@ -138,21 +138,20 @@ def load_raw_retina_uploads():
   raw_1 = Image.open(file_1).convert("RGB") if file_1 is not None else None
   raw_2 = Image.open(file_2).convert("RGB") if file_2 is not None else None
 
-  eye_names = {1: "Left Retinal Image", 2: "Right Retinal Image"}
   if raw_1 is not None or raw_2 is not None:
     out_1, out_2 = st.columns(2, gap="large")
     with out_1:
       if raw_1 is not None:
         st.image(
-            resize_for_display(raw_1, DISPLAY_SIZE),
-            caption=f"{eye_names[1]} ({file_1.name})",
+            resize_for_display(raw_1),
+            caption=f"Left Retinal Image ({file_1.name})",
             width=DISPLAY_SIZE[0],
         )
     with out_2:
       if raw_2 is not None:
         st.image(
-            resize_for_display(raw_2, DISPLAY_SIZE),
-            caption=f"{eye_names[2]} ({file_2.name})",
+            resize_for_display(raw_2),
+            caption=f"Right Retinal Image ({file_2.name})",
             width=DISPLAY_SIZE[0],
         )
 
@@ -168,7 +167,7 @@ def run_preprocess_and_display(raw_images: list[Image.Image | None]):
     )
     return None
 
-  with st.spinner("Standardizing retinal scans and running pipeline..."):
+  with st.spinner("Preprocessing and classifying..."):
     prep_1, prep_2 = preprocess_two_images(
         raw_1,
         raw_2,
@@ -183,23 +182,23 @@ def run_preprocess_and_display(raw_images: list[Image.Image | None]):
 
 
 def display_preprocessed_images(prep_images: list[Image.Image | None]):
-  """Displays preprocessed left/right images resized to DISPLAY_SIZE without size/mode text."""
+  """Displays preprocessed left/right images at 260x200."""
   if not prep_images or all(img is None for img in prep_images):
     return
 
-  st.markdown("### 2. Standardized Retinal Images")
+  st.subheader("2. Preprocessed Images")
   c1, c2 = st.columns(2, gap="large")
   with c1:
     if prep_images[0] is not None:
       st.image(
-          resize_for_display(prep_images[0], DISPLAY_SIZE),
+          resize_for_display(prep_images[0]),
           caption="Preprocessed Left Retinal Image",
           width=DISPLAY_SIZE[0],
       )
   with c2:
     if prep_images[1] is not None:
       st.image(
-          resize_for_display(prep_images[1], DISPLAY_SIZE),
+          resize_for_display(prep_images[1]),
           caption="Preprocessed Right Retinal Image",
           width=DISPLAY_SIZE[0],
       )
@@ -233,7 +232,7 @@ def load_pytorch_model(weights_path: str):
 
 
 def model_prediction(model, images: list[Image.Image | None]):
-  """Stage 01 segmentation output is commented out."""
+  """Stage 01 segmentation output commented out."""
   # valid_pairs = list(iter_valid_images(images))
   # if not valid_pairs:
   #   return
@@ -246,7 +245,7 @@ def model_prediction(model, images: list[Image.Image | None]):
   # with torch.no_grad():
   #   logits = model(batch)
   #   probs = torch.sigmoid(logits)
-  #   preds = (probs > thresh_tensor).bool()  # shape: (N, 4, H, W)
+  #   preds = (probs > thresh_tensor).bool()
   #
   # st.subheader("Stage 01 Detected Lesions")
   # for batch_idx, (slot_idx, _) in enumerate(valid_pairs):
@@ -284,7 +283,7 @@ def load_stage02_model(
 
 
 def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
-  """Runs Stage 02 classification (classes 0-4) and displays inference prediction time."""
+  """Runs Stage 02 classification (classes 0-4) with collapsible timing & probability details."""
   valid_pairs = list(iter_valid_images(images))
   if not valid_pairs:
     return {}
@@ -303,11 +302,7 @@ def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
   eye_names = {1: "Left Retinal Image", 2: "Right Retinal Image"}
   preds_by_slot: dict[int, int] = {}
 
-  st.markdown("### 3. Stage 02 Severity Grading")
-  m1, m2 = st.columns(2)
-  m1.metric("Inference Prediction Time (Batch)", f"{elapsed_ms:.1f} ms")
-  m2.metric("Avg. Prediction Time / Image", f"{per_img_ms:.1f} ms")
-
+  st.subheader("3. Classification Results")
   cols = st.columns(len(valid_pairs), gap="large")
   for col, (batch_idx, (slot_idx, _)) in enumerate(
       zip(range(len(valid_pairs)), valid_pairs)
@@ -320,26 +315,27 @@ def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
 
     with cols[col]:
       with st.container(border=True):
-        st.markdown(f"**{eye_title}**")
-        st.markdown(f"Predicted Stage: `{cls_idx}` — **{label.upper()}**")
-        st.caption(f"Inference time: {per_img_ms:.1f} ms")
-        st.caption(
-            "Probabilities (0–4): "
-            + " · ".join(
-                f"{DR_LABELS[i]}: {p_vec[i].item():.2f}"
-                for i in range(len(DR_LABELS))
-            )
-        )
+        st.markdown(f"**{eye_title}:** `{cls_idx}` — **{label.upper()}**")
+        with st.expander("View prediction details"):
+          st.write(f"Inference time: **{per_img_ms:.1f} ms**")
+          st.write(
+              "Probabilities (0–4): "
+              + " · ".join(
+                  f"{DR_LABELS[i]}: {p_vec[i].item():.2f}"
+                  for i in range(len(DR_LABELS))
+              )
+          )
 
   final_cls_idx = max(pred_list)
   final_label = DR_LABELS.get(final_cls_idx, f"unknown ({final_cls_idx})")
   st.markdown(
       f"""
-      <div class="result-banner">
+      <div class="final-result-card">
           <strong>Final Result (Max Across Uploaded Images):</strong>
           <code>{final_cls_idx}</code> — <strong>{final_label.upper()}</strong>
-          <span style="float:right; color:#475569; font-size:0.9rem;">
-              Inference Prediction Time: <strong>{elapsed_ms:.1f} ms</strong>
+          <br>
+          <span style="color:#94a3b8; font-size:0.9rem;">
+              Avg. Prediction Time / Image: <strong>{per_img_ms:.1f} ms</strong>
           </span>
       </div>
       """,
@@ -364,10 +360,9 @@ def render_gradcam_explanation(
       for slot_idx, img in iter_valid_images(retina_output)
   ]
   if not items:
-    st.info("Preprocess retinal image(s) first to enable Grad-CAM explanation.")
     return
 
-  st.markdown("### 4. Visual Explainability (Grad-CAM)")
+  st.subheader("4. Visual Explanation (Grad-CAM)")
   st.session_state.setdefault("show_gradcam", False)
 
   if st.button("Explain", key="btn_explain_gradcam"):
@@ -407,43 +402,29 @@ def render_gradcam_explanation(
     with col:
       with st.container(border=True):
         st.markdown(f"**{label}**")
-        st.caption(f"Explaining Stage 02 Class: `{active_class}` — **{class_label}**")
+        st.caption(f"Explaining Class: `{active_class}` — **{class_label.upper()}**")
         st.image(
-            resize_for_display(overlay_rgb, DISPLAY_SIZE),
+            resize_for_display(overlay_rgb),
             caption=f"{label} — Grad-CAM ({class_label})",
             width=DISPLAY_SIZE[0],
         )
 
-  with st.expander("How to read this Grad-CAM explanation", expanded=True):
+  with st.expander("How to read this Grad-CAM explanation", expanded=False):
     st.markdown(
-        "- **Red / yellow (warm):** Regions that contributed most to the Stage 02 predicted class.\n"
-        "- **Blue / purple (cool):** Regions with minimal influence on the prediction.\n"
+        "- **Warm colors (red / yellow):** Regions that contributed most to the Stage 02 predicted class.\n"
+        "- **Cool colors (blue / purple):** Regions with minimal influence on the prediction.\n"
         "- *Note:* Visual model attention for review support, not a clinical diagnosis on its own."
     )
 
 
 # --- Main App Flow ---
-apply_clinical_theme()
-
-with st.sidebar:
-  st.markdown("## Display & Grading Settings")
-  display_w = st.slider(
-      "Display Width (px)", min_value=180, max_value=480, value=DISPLAY_SIZE[0], step=20
-  )
-  display_h = st.slider(
-      "Display Height (px)", min_value=180, max_value=480, value=DISPLAY_SIZE[1], step=20
-  )
-  DISPLAY_SIZE = (display_w, display_h)
-  st.divider()
-  st.markdown("**DR Severity Classes (0–4)**")
-  for idx, name in DR_LABELS.items():
-    st.markdown(f"- `{idx}`: **{name}**")
+apply_dark_theme()
 
 st.markdown(
     """
-    <div class="hero-card">
+    <div class="app-header">
         <h1>Diabetic Retinopathy Screening &amp; Explainability</h1>
-        <p>Left &amp; right retinal scan preprocessing, Stage 02 severity grading with timing, and class-matched Grad-CAM</p>
+        <p>Left &amp; right retinal scan preprocessing, severity grading, and Grad-CAM visualization</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -501,6 +482,5 @@ if any(img is not None for img in prep_images):
       st.error(f"Could not generate Grad-CAM explanation: {e}")
 else:
   st.info(
-      "Upload your left and/or right retinal image and click **Preprocess and Classify** "
-      "to run preprocessing and Stage 02 severity grading."
+      "Upload your left and/or right retinal image and click **Preprocess and Classify**."
   )
