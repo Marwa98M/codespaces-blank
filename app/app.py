@@ -30,6 +30,14 @@ DR_LABELS = {
     4: "pdr",
 }
 
+SEVERITY_STYLES = {
+    0: {"accent": "#22c55e", "bg": "rgba(34, 197, 94, 0.12)", "text": "#4ade80"},
+    1: {"accent": "#eab308", "bg": "rgba(234, 179, 8, 0.12)", "text": "#facc15"},
+    2: {"accent": "#f97316", "bg": "rgba(249, 115, 22, 0.14)", "text": "#fb923c"},
+    3: {"accent": "#ef4444", "bg": "rgba(239, 68, 68, 0.14)", "text": "#f87171"},
+    4: {"accent": "#e11d48", "bg": "rgba(225, 29, 72, 0.16)", "text": "#fb7185"},
+}
+
 
 def apply_dark_theme():
   st.set_page_config(
@@ -41,48 +49,58 @@ def apply_dark_theme():
   st.markdown(
       """
       <style>
+      @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Space+Grotesk:wght@600;700&display=swap');
+
       [data-testid="stSidebar"], [data-testid="collapsedControl"] {
           display: none !important;
       }
       .stApp {
           background-color: #0e1117;
           color: #f1f5f9;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      h1, h2, h3, .stMarkdown h3 {
+          font-family: 'Space Grotesk', 'Inter', sans-serif !important;
+          letter-spacing: -0.02em;
+      }
+      code, .stCode, pre {
+          font-family: 'JetBrains Mono', monospace !important;
       }
       .app-header {
-          padding: 0.25rem 0 1rem 0;
+          padding: 0.25rem 0 1.05rem 0;
           border-bottom: 1px solid #262b36;
           margin-bottom: 1.25rem;
       }
       .app-header h1 {
           color: #f8fafc !important;
-          font-size: 1.75rem !important;
+          font-size: 1.85rem !important;
           font-weight: 700 !important;
           margin: 0 0 0.25rem 0 !important;
       }
       .app-header p {
           color: #94a3b8 !important;
-          font-size: 0.95rem !important;
+          font-size: 0.96rem !important;
           margin: 0 !important;
       }
-      .final-result-card {
-          background-color: #161b22;
-          border: 1px solid #2b3444;
-          border-left: 4px solid #38bdf8;
-          border-radius: 10px;
-          padding: 0.95rem 1.2rem;
-          margin: 0.85rem 0;
-          color: #f1f5f9;
+      div.stButton > button,
+      div.stButton > button[kind="primary"],
+      div.stButton > button[kind="secondary"] {
+          background-color: #161b22 !important;
+          color: #f8fafc !important;
+          border: 1px solid #30363d !important;
+          border-radius: 8px !important;
+          padding: 0.55rem 1.25rem !important;
+          font-family: 'Inter', sans-serif !important;
+          font-weight: 600 !important;
+          letter-spacing: 0.01em;
+          transition: background-color 0.15s ease, border-color 0.15s ease;
       }
-      div.stButton > button[kind="primary"] {
-          background-color: #0284c7;
-          color: #ffffff;
-          border: none;
-          border-radius: 8px;
-          padding: 0.55rem 1.2rem;
-          font-weight: 600;
-      }
-      div.stButton > button[kind="primary"]:hover {
-          background-color: #0369a1;
+      div.stButton > button:hover,
+      div.stButton > button[kind="primary"]:hover,
+      div.stButton > button[kind="secondary"]:hover {
+          background-color: #21262d !important;
+          border-color: #6e7681 !important;
+          color: #ffffff !important;
       }
       </style>
       """,
@@ -110,7 +128,7 @@ def iter_valid_images(images: list[Image.Image | None]):
 
 def load_raw_retina_uploads():
   """Loads left and right raw retinal images and clears stale state if uploads change."""
-  st.subheader("1. Upload Retinal Images")
+  st.subheader("Upload Retinal Images")
   col1, col2 = st.columns(2, gap="large")
   with col1:
     file_1 = st.file_uploader(
@@ -186,7 +204,7 @@ def display_preprocessed_images(prep_images: list[Image.Image | None]):
   if not prep_images or all(img is None for img in prep_images):
     return
 
-  st.subheader("2. Preprocessed Images")
+  st.subheader("Preprocessed Images")
   c1, c2 = st.columns(2, gap="large")
   with c1:
     if prep_images[0] is not None:
@@ -302,7 +320,7 @@ def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
   eye_names = {1: "Left Retinal Image", 2: "Right Retinal Image"}
   preds_by_slot: dict[int, int] = {}
 
-  st.subheader("3. Classification Results")
+  st.subheader("Classification Results")
   cols = st.columns(len(valid_pairs), gap="large")
   for col, (batch_idx, (slot_idx, _)) in enumerate(
       zip(range(len(valid_pairs)), valid_pairs)
@@ -312,10 +330,17 @@ def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
     p_vec = probs_0_4[batch_idx]
     label = DR_LABELS.get(cls_idx, f"unknown ({cls_idx})")
     eye_title = eye_names.get(slot_idx, f"Image {slot_idx}")
+    eye_style = SEVERITY_STYLES.get(
+        cls_idx, {"accent": "#64748b", "bg": "rgba(100,116,139,0.12)", "text": "#e2e8f0"}
+    )
 
     with cols[col]:
       with st.container(border=True):
-        st.markdown(f"**{eye_title}:** `{cls_idx}` — **{label.upper()}**")
+        st.markdown(
+            f"**{eye_title}:** `{cls_idx}` — "
+            f"<span style='color:{eye_style['text']}; font-weight:700;'>{label.upper()}</span>",
+            unsafe_allow_html=True,
+        )
         with st.expander("View prediction details"):
           st.write(f"Inference time: **{per_img_ms:.1f} ms**")
           st.write(
@@ -328,13 +353,25 @@ def run_stage02_prediction(dr_classifier, images: list[Image.Image | None]):
 
   final_cls_idx = max(pred_list)
   final_label = DR_LABELS.get(final_cls_idx, f"unknown ({final_cls_idx})")
+  sev = SEVERITY_STYLES.get(
+      final_cls_idx, {"accent": "#64748b", "bg": "#161b22", "text": "#f8fafc"}
+  )
   st.markdown(
       f"""
-      <div class="final-result-card">
+      <div style="
+          background-color: {sev['bg']};
+          border: 1px solid {sev['accent']};
+          border-left: 5px solid {sev['accent']};
+          border-radius: 10px;
+          padding: 0.95rem 1.2rem;
+          margin: 0.85rem 0;
+          color: #f8fafc;
+      ">
           <strong>Final Result (Max Across Uploaded Images):</strong>
-          <code>{final_cls_idx}</code> — <strong>{final_label.upper()}</strong>
+          <code>{final_cls_idx}</code> —
+          <strong style="color:{sev['text']}; font-size:1.05rem;">{final_label.upper()}</strong>
           <br>
-          <span style="color:#94a3b8; font-size:0.9rem;">
+          <span style="color:#cbd5e1; font-size:0.9rem;">
               Avg. Prediction Time / Image: <strong>{per_img_ms:.1f} ms</strong>
           </span>
       </div>
@@ -362,7 +399,7 @@ def render_gradcam_explanation(
   if not items:
     return
 
-  st.subheader("4. Visual Explanation (Grad-CAM)")
+  st.subheader("Visual Explanation (Grad-CAM)")
   st.session_state.setdefault("show_gradcam", False)
 
   if st.button("Explain", key="btn_explain_gradcam"):
